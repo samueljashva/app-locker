@@ -57,6 +57,11 @@ class SecureStore(context: Context) {
         }
     }
 
+    /** Erases the config file (used only by the reset flow behind the phone's screen lock). */
+    fun delete() {
+        file.delete()
+    }
+
     private companion object {
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
