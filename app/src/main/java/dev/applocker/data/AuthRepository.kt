@@ -65,6 +65,19 @@ class AuthRepository(private val context: Context) {
         Inspect.Ready(entry.credential.type)
     }
 
+    /** Milliseconds of lockout still running for this key (per-app or global), 0 if none. */
+    fun lockoutRemainingMs(key: String): Long = synchronized(lock) {
+        val cfg = load() ?: return 0L
+        val entry = cfg.apps[key] ?: return 0L
+        val wall = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val boot = bootId()
+        maxOf(
+            LockoutPolicy.remainingMs(entry.failure, wall, elapsed, boot),
+            LockoutPolicy.remainingMs(cfg.globalFailure, wall, elapsed, boot)
+        )
+    }
+
     /** Erases everything. Only call after the phone's own screen lock was confirmed. */
     fun resetAll() = synchronized(lock) { store.delete() }
 
