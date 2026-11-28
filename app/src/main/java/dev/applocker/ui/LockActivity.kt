@@ -24,6 +24,7 @@ import java.util.concurrent.Executors
  * Full-screen credential prompt for one key (an app package, or the locker itself).
  * Back goes to the Home screen, never back into the protected app.
  * Corrupt/unreadable data fails CLOSED: reset is only offered behind the phone's own screen lock.
+ * An active lockout is shown immediately when the screen opens.
  */
 class LockActivity : Activity() {
     companion object {
@@ -94,11 +95,12 @@ class LockActivity : Activity() {
         input = null
         io.execute {
             val ins = repo.inspect(k)
-            runOnUiThread { onInspect(ins) }
+            val left = if (ins is Inspect.Ready) repo.lockoutRemainingMs(k) else 0L
+            runOnUiThread { onInspect(ins, left) }
         }
     }
 
-    private fun onInspect(ins: Inspect) {
+    private fun onInspect(ins: Inspect, lockoutLeftMs: Long) {
         when (ins) {
             is Inspect.NotConfigured -> {
                 // Nothing to protect for this key.
@@ -107,7 +109,10 @@ class LockActivity : Activity() {
                 finish()
             }
             is Inspect.Corrupt -> showCorrupt()
-            is Inspect.Ready -> showInput(ins.type)
+            is Inspect.Ready -> {
+                showInput(ins.type)
+                if (lockoutLeftMs > 0) startCountdown(lockoutLeftMs)
+            }
         }
     }
 
