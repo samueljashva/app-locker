@@ -14,12 +14,20 @@ sealed interface AuthResult {
     object Wrong : AuthResult
     class Locked(val remainingMs: Long) : AuthResult
     object NotConfigured : AuthResult
-    /** Config unreadable. Caller must decide the fail-closed/fail-open policy (open decision). */
+    /** Config unreadable: callers fail CLOSED (keep locked, offer reset behind the phone's screen lock). */
     object StoreCorrupt : AuthResult
 }
 
+/** What the lock screen needs to know before showing an input. */
+sealed interface Inspect {
+    class Ready(val type: CredentialType) : Inspect
+    object NotConfigured : Inspect
+    object Corrupt : Inspect
+}
+
 /**
- * Central place for enrolling and verifying per-app credentials.
+ * Central place for enrolling and verifying credentials.
+ * Keys: an app's package name, or LOCKER_KEY for the locker's own credential.
  * All calls are blocking (PBKDF2 + disk): run them on a background thread.
  *
  * Verification order is security-critical:
@@ -30,6 +38,13 @@ sealed interface AuthResult {
  * Killing the process between 2 and 3 therefore cannot reset or avoid the penalty.
  */
 class AuthRepository(private val context: Context) {
+    companion object {
+        /** '@' cannot appear in a package name, so this never collides with a real app. */
+        const val LOCKER_KEY = "@locker"
+        /** Step 2 test credential, removed when the app list arrives. */
+        const val TEST_KEY = "@test"
+    }
+
     private val store = SecureStore(context)
     private val lock = Any()
 
@@ -43,6 +58,15 @@ class AuthRepository(private val context: Context) {
     }
 
     private fun save(c: AppConfig) = store.write(ConfigCodec.encode(c))
+
+    fun inspect(key: String): Inspect = synchronized(lock) {
+        val cfg = load() ?: return Inspect.Corrupt
+        val entry = cfg.apps[key] ?: return Inspect.NotConfigured
+        Inspect.Ready(entry.credential.type)
+    }
+
+    /** Erases everything. Only call after the phone's own screen lock was confirmed. */
+    fun resetAll() = synchronized(lock) { store.delete() }
 
     /** Returns null on success, or a user-facing reason. Replaces any existing entry. */
     fun enroll(
