@@ -12,6 +12,7 @@ import dev.applocker.crypto.CredentialPolicy
 import dev.applocker.crypto.CredentialType
 import dev.applocker.data.AuthRepository
 import dev.applocker.data.Inspect
+import dev.applocker.data.RelockPolicy
 import dev.applocker.data.UnlockState
 import java.util.concurrent.Executors
 
@@ -20,6 +21,7 @@ import java.util.concurrent.Executors
  * Replacing an existing credential requires unlocking it first (else we send you to the lock screen).
  * Setting an app's credential also requires the locker itself to be unlocked.
  * Leaving the app from this screen closes it and re-locks the locker.
+ * A newly locked app starts LOCKED (it asks for the credential the first time you open it).
  */
 class SetCredentialActivity : Activity() {
     companion object {
@@ -147,14 +149,16 @@ class SetCredentialActivity : Activity() {
         input?.setInputEnabled(false)
         message.text = "Saving..."
         io.execute {
-            val err = repo.enroll(key, t, secret)
+            val err = repo.enroll(key, t, secret, RelockPolicy.IMMEDIATE)
             f.fill('\u0000')
             secret.fill('\u0000')
             runOnUiThread {
                 busy = false
                 first = null
                 if (err == null) {
-                    UnlockState.markUnlocked(key)
+                    // Only the locker and the test credential count as "just unlocked".
+                    // Real apps start locked: the first open asks for the credential.
+                    if (key.startsWith("@")) UnlockState.markUnlocked(key)
                     finish()
                 } else {
                     showEntry(err)
