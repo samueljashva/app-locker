@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Deliberately NO permissions. No INTERNET. Accessibility is added in Step 3. -->
+    <!--
+      Permissions: only USE_BIOMETRIC (normal permission, granted automatically).
+      It lets the app ask Android to show the fingerprint prompt; the app never sees fingerprint data.
+      NO INTERNET. Accessibility is added in Step 3.
+    -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:allowBackup="false"
