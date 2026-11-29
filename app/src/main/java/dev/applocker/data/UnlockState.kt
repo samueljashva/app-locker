@@ -12,7 +12,15 @@ object UnlockState {
     private const val IN_SESSION = -1L
     private val unlocked = HashMap<String, Long>()
 
-    @Synchronized fun markUnlocked(key: String) { unlocked[key] = IN_SESSION }
+    /** Set by the accessibility service so it can close its lock overlay when a key is unlocked elsewhere. */
+    @Volatile
+    var listener: ((String) -> Unit)? = null
+
+    fun markUnlocked(key: String) {
+        synchronized(this) { unlocked[key] = IN_SESSION }
+        listener?.invoke(key)
+    }
+
     @Synchronized fun isUnlocked(key: String): Boolean = key in unlocked
     @Synchronized fun lock(key: String) { unlocked.remove(key) }
     @Synchronized fun lockAll() { unlocked.clear() }
