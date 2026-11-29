@@ -3,6 +3,7 @@ package dev.applocker.data
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import dev.applocker.crypto.BiometricKeys
 import dev.applocker.crypto.CredentialHasher
 import dev.applocker.crypto.CredentialPolicy
 import dev.applocker.crypto.CredentialType
@@ -20,7 +21,13 @@ sealed interface AuthResult {
 
 /** What the lock screen needs to know before showing an input. */
 sealed interface Inspect {
-    class Ready(val type: CredentialType) : Inspect
+    class Ready(
+        val type: CredentialType,
+        val pinLength: Int = 0,
+        val bioIv: ByteArray? = null,
+        val bioBlob: ByteArray? = null
+    ) : Inspect
+
     object NotConfigured : Inspect
     object Corrupt : Inspect
 }
@@ -41,7 +48,7 @@ class AuthRepository(private val context: Context) {
     companion object {
         /** '@' cannot appear in a package name, so this never collides with a real app. */
         const val LOCKER_KEY = "@locker"
-        /** Step 2 test credential, removed when the app list arrives. */
+        /** Test credential, removed when the app list arrives. */
         const val TEST_KEY = "@test"
     }
 
@@ -62,7 +69,7 @@ class AuthRepository(private val context: Context) {
     fun inspect(key: String): Inspect = synchronized(lock) {
         val cfg = load() ?: return Inspect.Corrupt
         val entry = cfg.apps[key] ?: return Inspect.NotConfigured
-        Inspect.Ready(entry.credential.type)
+        Inspect.Ready(entry.credential.type, entry.pinLength, entry.bioIv, entry.bioBlob)
     }
 
     /** Milliseconds of lockout still running for this key (per-app or global), 0 if none. */
@@ -78,17 +85,51 @@ class AuthRepository(private val context: Context) {
         )
     }
 
-    /** Erases everything. Only call after the phone's own screen lock was confirmed. */
-    fun resetAll() = synchronized(lock) { store.delete() }
+    /** Erases everything, including fingerprint keys. Only after the phone's screen lock was confirmed. */
+    fun resetAll() {
+        synchronized(lock) {
+            BiometricKeys.deleteAll()
+            store.delete()
+        }
+    }
 
-    /** Returns null on success, or a user-facing reason. Replaces any existing entry. */
+    /** Turns fingerprint unlock on for a key. Caller must already have proven the credential. */
+    fun enableBio(key: String, iv: ByteArray, blob: ByteArray): Boolean = synchronized(lock) {
+        val cfg = load() ?: return false
+        val e = cfg.apps[key] ?: return false
+        save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (key to e.withBio(iv, blob))))
+        true
+    }
+
+    fun disableBio(key: String) {
+        synchronized(lock) {
+            BiometricKeys.delete(key)
+            val cfg = load()
+            val e = cfg?.apps?.get(key)
+            if (cfg != null && e != null && e.bioIv != null) {
+                save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (key to e.withBio(null, null))))
+            }
+        }
+    }
+
+    /**
+     * Returns null on success, or a user-facing reason. Replaces any existing entry.
+     * A new credential always switches fingerprint unlock OFF for that key.
+     */
     fun enroll(
         pkg: String, type: CredentialType, secret: CharArray,
         relock: RelockPolicy = RelockPolicy.SCREEN_OFF, relockMinutes: Int = 0
     ): String? = synchronized(lock) {
         CredentialPolicy.validate(type, secret)?.let { return it }
         val cfg = load() ?: return "Stored data is unreadable"
-        val entry = AppLockEntry(pkg, CredentialHasher.create(type, secret), relock, relockMinutes)
+        BiometricKeys.delete(pkg)
+        val entry = AppLockEntry(
+            packageName = pkg,
+            credential = CredentialHasher.create(type, secret),
+            relock = relock,
+            relockMinutes = relockMinutes,
+            pinLength = if (type == CredentialType.PIN) secret.size else 0
+        )
         save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (pkg to entry)))
         null
     }
