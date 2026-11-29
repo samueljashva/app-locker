@@ -8,19 +8,23 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import dev.applocker.crypto.BiometricKeys
 import dev.applocker.data.AuthRepository
 import dev.applocker.data.Inspect
 import dev.applocker.data.UnlockState
+import dev.applocker.ui.BioAuth
 import dev.applocker.ui.LockActivity
 import dev.applocker.ui.MATCH
 import dev.applocker.ui.SetCredentialActivity
 import dev.applocker.ui.WRAP
 import dev.applocker.ui.dp
+import java.security.SecureRandom
 import java.util.concurrent.Executors
 
 /**
  * The locker's own screen. Protected by the locker credential.
- * Step 2 shows test buttons only; the app list and real locking arrive in Steps 3 and 4.
+ * Test buttons only for now; the app list and real locking arrive in Steps 3 and 4.
  */
 class MainActivity : Activity() {
     private val repo by lazy { AuthRepository(applicationContext) }
@@ -78,11 +82,73 @@ class MainActivity : Activity() {
                     button("Open test lock screen") {
                         go(lockIntent(AuthRepository.TEST_KEY, "Test app"))
                     }
-                    text("Step 2 test screens only. The app list and real locking come in Steps 3 and 4.", 14f)
+                    if (BioAuth.available(this)) {
+                        button("Enable fingerprint for test app") { enableFingerprint(AuthRepository.TEST_KEY) }
+                        button("Disable fingerprint for test app") { disableFingerprint(AuthRepository.TEST_KEY) }
+                    } else {
+                        text("Fingerprint unavailable (needs Android 9+, a strong fingerprint enrolled).", 14f)
+                    }
+                    text("Test screens only. The app list and real locking come in Steps 3 and 4.", 14f)
                 }
             }
         }
     }
+
+    // ---- fingerprint setup (per locked app, never for the locker itself) ----
+
+    private fun enableFingerprint(key: String) {
+        io.execute {
+            val ins = repo.inspect(key)
+            runOnUiThread {
+                if (ins !is Inspect.Ready) {
+                    toast("Set the test credential first")
+                    return@runOnUiThread
+                }
+                if (!UnlockState.isUnlocked(key)) {
+                    toast("Unlock the test app first, then tap again")
+                    go(lockIntent(key, "Test app"))
+                    return@runOnUiThread
+                }
+                startEnable(key)
+            }
+        }
+    }
+
+    private fun startEnable(key: String) {
+        val cipher = try {
+            BiometricKeys.encryptCipher(key)
+        } catch (e: Exception) {
+            toast("Fingerprint unavailable")
+            return
+        }
+        BioAuth.prompt(
+            this, cipher, "Enable fingerprint", "Cancel",
+            onSuccess = { c ->
+                try {
+                    val iv = c.iv
+                    val token = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                    val blob = c.doFinal(token)
+                    token.fill(0)
+                    io.execute {
+                        val ok = repo.enableBio(key, iv, blob)
+                        runOnUiThread { toast(if (ok) "Fingerprint enabled" else "Could not save") }
+                    }
+                } catch (e: Exception) {
+                    toast("Fingerprint not enabled")
+                }
+            },
+            onError = { _, _ -> toast("Fingerprint not enabled") }
+        )
+    }
+
+    private fun disableFingerprint(key: String) {
+        io.execute {
+            repo.disableBio(key)
+            runOnUiThread { toast("Fingerprint disabled") }
+        }
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private fun lockIntent(key: String, label: String? = null) =
         Intent(this, LockActivity::class.java)
