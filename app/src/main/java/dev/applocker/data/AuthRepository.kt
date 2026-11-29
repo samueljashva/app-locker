@@ -9,6 +9,7 @@ import dev.applocker.crypto.CredentialPolicy
 import dev.applocker.crypto.CredentialType
 import dev.applocker.crypto.FailureState
 import dev.applocker.crypto.LockoutPolicy
+import java.io.File
 
 sealed interface AuthResult {
     object Success : AuthResult
@@ -34,7 +35,7 @@ sealed interface Inspect {
 
 /**
  * Central place for enrolling and verifying credentials.
- * Keys: an app's package name, or LOCKER_KEY for the locker's own credential.
+ * Keys: an app's package name, or a reserved '@' key (LOCKER_KEY, TEST_KEY).
  * All calls are blocking (PBKDF2 + disk): run them on a background thread.
  *
  * Verification order is security-critical:
@@ -46,14 +47,18 @@ sealed interface Inspect {
  */
 class AuthRepository(private val context: Context) {
     companion object {
-        /** '@' cannot appear in a package name, so this never collides with a real app. */
+        /** '@' cannot appear in a package name, so these never collide with a real app. */
         const val LOCKER_KEY = "@locker"
-        /** Test credential, removed when the app list arrives. */
         const val TEST_KEY = "@test"
+
+        /** Which packages are locked, and how they relock. Read by the accessibility service on every event. */
+        @Volatile
+        var rules: Map<String, LockRule> = emptyMap()
     }
 
     private val store = SecureStore(context)
     private val lock = Any()
+    private val listFile = File(context.filesDir, "locked.list")
 
     private fun bootId() =
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
@@ -64,7 +69,44 @@ class AuthRepository(private val context: Context) {
         StoreState.Corrupt -> null
     }
 
-    private fun save(c: AppConfig) = store.write(ConfigCodec.encode(c))
+    private fun save(c: AppConfig) {
+        store.write(ConfigCodec.encode(c))
+        updateRules(c)
+    }
+
+    private fun buildRules(c: AppConfig): Map<String, LockRule> =
+        c.apps.filterKeys { !it.startsWith("@") }
+            .mapValues { LockRule(it.value.relock, it.value.relockMinutes) }
+
+    private fun updateRules(c: AppConfig) {
+        val newRules = buildRules(c)
+        if (newRules.keys != rules.keys) writeList(newRules.keys)
+        rules = newRules
+    }
+
+    // Plain list of package names (not secret). If the encrypted config ever becomes unreadable,
+    // these packages stay locked (fail closed) instead of silently opening.
+    private fun writeList(names: Set<String>) {
+        try { listFile.writeText(names.joinToString("\n")) } catch (_: Exception) { }
+    }
+
+    private fun readList(): Set<String> = try {
+        if (listFile.exists()) listFile.readLines().filter { it.isNotBlank() }.toSet() else emptySet()
+    } catch (_: Exception) { emptySet() }
+
+    /** Load rules into memory (call when the accessibility service starts). */
+    fun refreshRules() {
+        synchronized(lock) {
+            val cfg = load()
+            rules = if (cfg != null) buildRules(cfg)
+            else readList().associateWith { LockRule(RelockPolicy.IMMEDIATE, 0) }
+        }
+    }
+
+    fun lockedPackages(): Set<String> = synchronized(lock) {
+        val cfg = load() ?: return readList()
+        buildRules(cfg).keys
+    }
 
     fun inspect(key: String): Inspect = synchronized(lock) {
         val cfg = load() ?: return Inspect.Corrupt
@@ -90,7 +132,18 @@ class AuthRepository(private val context: Context) {
         synchronized(lock) {
             BiometricKeys.deleteAll()
             store.delete()
+            try { listFile.delete() } catch (_: Exception) { }
+            rules = emptyMap()
         }
+    }
+
+    /** Removes the lock from one app. Caller must already have proven that app's credential. */
+    fun removeApp(key: String): Boolean = synchronized(lock) {
+        val cfg = load() ?: return false
+        if (key !in cfg.apps) return false
+        BiometricKeys.delete(key)
+        save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps - key))
+        true
     }
 
     /** Turns fingerprint unlock on for a key. Caller must already have proven the credential. */
