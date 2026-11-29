@@ -18,6 +18,8 @@ import java.util.concurrent.Executors
 /**
  * Choose a type, enter the secret twice, save.
  * Replacing an existing credential requires unlocking it first (else we send you to the lock screen).
+ * Setting an app's credential also requires the locker itself to be unlocked.
+ * Leaving the app from this screen closes it and re-locks the locker.
  */
 class SetCredentialActivity : Activity() {
     companion object {
@@ -42,6 +44,10 @@ class SetCredentialActivity : Activity() {
         val k = intent.getStringExtra(EXTRA_KEY)
         if (k == null) {
             finish()
+            return
+        }
+        if (k != AuthRepository.LOCKER_KEY && !UnlockState.isUnlocked(AuthRepository.LOCKER_KEY)) {
+            finish() // locker is locked: the main screen will ask for its credential
             return
         }
         key = k
@@ -154,6 +160,15 @@ class SetCredentialActivity : Activity() {
                     showEntry(err)
                 }
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Leaving the app from here (Home, recents) re-locks the locker and closes this screen.
+        if (!isFinishing && !isChangingConfigurations) {
+            UnlockState.lock(AuthRepository.LOCKER_KEY)
+            finish()
         }
     }
 
