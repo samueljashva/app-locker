@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">App Locker</string>
+    <string name="service_description">Detects which app is in front so App Locker can ask for your credential. It does not read what is on the screen and the app has no internet access.</string>
 </resources>
