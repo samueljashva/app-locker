@@ -4,15 +4,18 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.applocker.crypto.BiometricKeys
 import dev.applocker.crypto.CredentialType
 import dev.applocker.data.AuthRepository
 import dev.applocker.data.AuthResult
@@ -25,6 +28,7 @@ import java.util.concurrent.Executors
  * Back goes to the Home screen, never back into the protected app.
  * Corrupt/unreadable data fails CLOSED: reset is only offered behind the phone's own screen lock.
  * An active lockout is shown immediately when the screen opens.
+ * Fingerprint (locked apps only, never the locker itself) is tried automatically unless a lockout runs.
  */
 class LockActivity : Activity() {
     companion object {
@@ -41,8 +45,10 @@ class LockActivity : Activity() {
     private lateinit var titleView: TextView
     private lateinit var message: TextView
     private lateinit var holder: FrameLayout
+    private lateinit var bioHolder: FrameLayout
     private var input: SecretInput? = null
     private var tick: Runnable? = null
+    private var bioCancel: CancellationSignal? = null
     private var busy = false
     private var finishedOk = false
     private var awaitingKeyguard = false
@@ -64,10 +70,12 @@ class LockActivity : Activity() {
         message.gravity = Gravity.CENTER
         message.minHeight = dp(56)
         holder = FrameLayout(this)
+        bioHolder = FrameLayout(this)
 
         root.addView(titleView, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(message, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(holder, LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(bioHolder, LinearLayout.LayoutParams(MATCH, WRAP))
         setContentView(root)
         bind()
     }
@@ -88,10 +96,12 @@ class LockActivity : Activity() {
         finishedOk = false
         busy = false
         tick?.let { ui.removeCallbacks(it) }
+        bioCancel?.cancel()
         titleView.text = intent.getStringExtra(EXTRA_LABEL)
             ?: if (k == AuthRepository.LOCKER_KEY) "App Locker" else k
         message.text = ""
         holder.removeAllViews()
+        bioHolder.removeAllViews()
         input = null
         io.execute {
             val ins = repo.inspect(k)
@@ -110,15 +120,16 @@ class LockActivity : Activity() {
             }
             is Inspect.Corrupt -> showCorrupt()
             is Inspect.Ready -> {
-                showInput(ins.type)
+                showInput(ins.type, ins.pinLength)
+                setupFingerprint(ins, lockoutLeftMs)
                 if (lockoutLeftMs > 0) startCountdown(lockoutLeftMs)
             }
         }
     }
 
-    private fun showInput(type: CredentialType) {
+    private fun showInput(type: CredentialType, pinLength: Int) {
         holder.removeAllViews()
-        val si = SecretInput(this, type) { submit(it) }
+        val si = SecretInput(this, type, pinLength) { submit(it) }
         input = si
         holder.addView(si.view, FrameLayout.LayoutParams(MATCH, WRAP))
         message.text = when (type) {
@@ -127,6 +138,54 @@ class LockActivity : Activity() {
             CredentialType.PATTERN -> "Draw pattern"
         }
     }
+
+    // ---- fingerprint (locked apps only) ----
+
+    private fun setupFingerprint(ins: Inspect.Ready, lockoutLeftMs: Long) {
+        if (key == AuthRepository.LOCKER_KEY) return
+        if (ins.bioIv == null || ins.bioBlob == null) return
+        if (!BioAuth.available(this)) return
+        val b = Button(this)
+        b.text = "Use fingerprint"
+        b.setOnClickListener { startFingerprint(ins) }
+        bioHolder.addView(b, FrameLayout.LayoutParams(MATCH, WRAP))
+        if (lockoutLeftMs <= 0) startFingerprint(ins)
+    }
+
+    private fun startFingerprint(ins: Inspect.Ready) {
+        val iv = ins.bioIv ?: return
+        val blob = ins.bioBlob ?: return
+        val cipher = try {
+            BiometricKeys.decryptCipher(key, iv)
+        } catch (e: Exception) {
+            bioHolder.removeAllViews()
+            if (e is KeyPermanentlyInvalidatedException) {
+                val k = key
+                io.execute { repo.disableBio(k) }
+                message.text = "Fingerprints changed. Use your credential, then enable fingerprint again."
+            } else {
+                message.text = "Fingerprint unavailable. Use your credential."
+            }
+            return
+        }
+        bioCancel?.cancel()
+        bioCancel = BioAuth.prompt(
+            this, cipher, "Unlock", "Use credential",
+            onSuccess = { c ->
+                try {
+                    c.doFinal(blob) // succeeds only if the hardware accepted a real fingerprint
+                    UnlockState.markUnlocked(key)
+                    finishedOk = true
+                    finish()
+                } catch (e: Exception) {
+                    message.text = "Fingerprint failed. Use your credential."
+                }
+            },
+            onError = { _, _ -> /* cancelled or too many tries: stay on credential entry */ }
+        )
+    }
+
+    // ---- credential check ----
 
     private fun submit(secret: CharArray) {
         if (busy) {
@@ -193,9 +252,12 @@ class LockActivity : Activity() {
         return if (s >= 60) "${s / 60} min ${s % 60} s" else "$s s"
     }
 
+    // ---- corrupt data: fail closed ----
+
     private fun showCorrupt() {
         input = null
         holder.removeAllViews()
+        bioHolder.removeAllViews()
         message.text = "Locker data is unreadable. Protected apps stay locked."
         val b = Button(this)
         b.text = "Reset locker"
@@ -252,6 +314,7 @@ class LockActivity : Activity() {
     }
 
     override fun onDestroy() {
+        bioCancel?.cancel()
         ui.removeCallbacksAndMessages(null)
         io.shutdown()
         super.onDestroy()
