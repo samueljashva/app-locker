@@ -37,24 +37,41 @@ object ConfigCodec {
         o.getInt("n"), o.getLong("d"), o.getLong("w"), o.getLong("e"), o.getInt("b")
     )
 
-    private fun app(e: AppLockEntry) = JSONObject()
-        .put("pkg", e.packageName)
-        .put("type", e.credential.type.name)
-        .put("salt", b64(e.credential.salt))
-        .put("it", e.credential.iterations)
-        .put("tag", b64(e.credential.tag))
-        .put("relock", e.relock.name)
-        .put("mins", e.relockMinutes)
-        .put("fail", failure(e.failure))
+    private fun app(e: AppLockEntry): JSONObject {
+        val o = JSONObject()
+        o.put("pkg", e.packageName)
+        o.put("type", e.credential.type.name)
+        o.put("salt", b64(e.credential.salt))
+        o.put("it", e.credential.iterations)
+        o.put("tag", b64(e.credential.tag))
+        o.put("relock", e.relock.name)
+        o.put("mins", e.relockMinutes)
+        o.put("fail", failure(e.failure))
+        o.put("pl", e.pinLength)
+        val iv = e.bioIv
+        val blob = e.bioBlob
+        if (iv != null && blob != null) {
+            o.put("bi", b64(iv))
+            o.put("bb", b64(blob))
+        }
+        return o
+    }
 
-    private fun app(o: JSONObject) = AppLockEntry(
-        packageName = o.getString("pkg"),
-        credential = StoredCredential(
-            CredentialType.valueOf(o.getString("type")),
-            unb64(o.getString("salt")), o.getInt("it"), unb64(o.getString("tag"))
-        ),
-        relock = RelockPolicy.valueOf(o.getString("relock")),
-        relockMinutes = o.getInt("mins"),
-        failure = failure(o.getJSONObject("fail"))
-    )
+    private fun app(o: JSONObject): AppLockEntry {
+        val bi = o.optString("bi", "")
+        val bb = o.optString("bb", "")
+        return AppLockEntry(
+            packageName = o.getString("pkg"),
+            credential = StoredCredential(
+                CredentialType.valueOf(o.getString("type")),
+                unb64(o.getString("salt")), o.getInt("it"), unb64(o.getString("tag"))
+            ),
+            relock = RelockPolicy.valueOf(o.getString("relock")),
+            relockMinutes = o.getInt("mins"),
+            failure = failure(o.getJSONObject("fail")),
+            pinLength = o.optInt("pl", 0),
+            bioIv = if (bi.isNotEmpty() && bb.isNotEmpty()) unb64(bi) else null,
+            bioBlob = if (bi.isNotEmpty() && bb.isNotEmpty()) unb64(bb) else null
+        )
+    }
 }
