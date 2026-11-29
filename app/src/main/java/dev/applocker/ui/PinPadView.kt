@@ -7,8 +7,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import dev.applocker.crypto.CredentialPolicy
 
-/** Plain 0-9 keypad with Del and OK. Shows only the number of digits typed. */
-class PinPadView(context: Context, private val onSubmit: (CharArray) -> Unit) : LinearLayout(context) {
+/**
+ * Plain 0-9 keypad with Del and OK. Shows only the number of digits typed.
+ * If [autoLength] > 0 the PIN is submitted automatically once that many digits are typed.
+ */
+class PinPadView(
+    context: Context,
+    private val onSubmit: (CharArray) -> Unit,
+    private val autoLength: Int = 0
+) : LinearLayout(context) {
     private val entry = StringBuilder()
     private val dots = TextView(context)
     private val keys = ArrayList<Button>()
@@ -42,8 +49,17 @@ class PinPadView(context: Context, private val onSubmit: (CharArray) -> Unit) : 
     private fun press(label: String) {
         when (label) {
             "Del" -> if (entry.isNotEmpty()) entry.deleteCharAt(entry.length - 1)
-            "OK" -> { submit(); return }
-            else -> if (entry.length < CredentialPolicy.MAX_PIN) entry.append(label)
+            "OK" -> {
+                submit()
+                return
+            }
+            else -> {
+                if (entry.length < CredentialPolicy.MAX_PIN) entry.append(label)
+                if (autoLength > 0 && entry.length == autoLength) {
+                    submit()
+                    return
+                }
+            }
         }
         refresh()
     }
