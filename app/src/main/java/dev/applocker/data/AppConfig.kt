@@ -10,10 +10,18 @@ class AppLockEntry(
     val credential: StoredCredential,
     val relock: RelockPolicy = RelockPolicy.SCREEN_OFF,
     val relockMinutes: Int = 0,
-    val failure: FailureState = FailureState()
+    val failure: FailureState = FailureState(),
+    /** PIN length (0 if unknown or not a PIN). Lets the lock screen auto-submit like Android's own. */
+    val pinLength: Int = 0,
+    /** Fingerprint unlock: IV + encrypted random token, sealed by a fingerprint-gated Keystore key. */
+    val bioIv: ByteArray? = null,
+    val bioBlob: ByteArray? = null
 ) {
     fun copy(failure: FailureState = this.failure) =
-        AppLockEntry(packageName, credential, relock, relockMinutes, failure)
+        AppLockEntry(packageName, credential, relock, relockMinutes, failure, pinLength, bioIv, bioBlob)
+
+    fun withBio(iv: ByteArray?, blob: ByteArray?) =
+        AppLockEntry(packageName, credential, relock, relockMinutes, failure, pinLength, iv, blob)
 }
 
 class AppConfig(
