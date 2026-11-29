@@ -2,7 +2,9 @@ package dev.applocker
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -13,6 +15,8 @@ import dev.applocker.crypto.BiometricKeys
 import dev.applocker.data.AuthRepository
 import dev.applocker.data.Inspect
 import dev.applocker.data.UnlockState
+import dev.applocker.service.AppLockService
+import dev.applocker.ui.AppPickerActivity
 import dev.applocker.ui.BioAuth
 import dev.applocker.ui.LockActivity
 import dev.applocker.ui.MATCH
@@ -24,7 +28,7 @@ import java.util.concurrent.Executors
 
 /**
  * The locker's own screen. Protected by the locker credential.
- * Test buttons only for now; the app list and real locking arrive in Steps 3 and 4.
+ * Plain temporary layout; the proper settings screen comes in Step 4.
  */
 class MainActivity : Activity() {
     private val repo by lazy { AuthRepository(applicationContext) }
@@ -71,26 +75,46 @@ class MainActivity : Activity() {
                 if (!UnlockState.isUnlocked(AuthRepository.LOCKER_KEY)) {
                     go(lockIntent(AuthRepository.LOCKER_KEY))
                 } else {
-                    text("App Locker", 22f)
-                    text("Locker credential: " + ins.type.name.lowercase(), 16f)
-                    button("Change locker credential") {
-                        go(setIntent(AuthRepository.LOCKER_KEY, "Change locker credential"))
-                    }
-                    button("Set test credential") {
-                        go(setIntent(AuthRepository.TEST_KEY, "Test credential"))
-                    }
-                    button("Open test lock screen") {
-                        go(lockIntent(AuthRepository.TEST_KEY, "Test app"))
-                    }
-                    if (BioAuth.available(this)) {
-                        button("Enable fingerprint for test app") { enableFingerprint(AuthRepository.TEST_KEY) }
-                        button("Disable fingerprint for test app") { disableFingerprint(AuthRepository.TEST_KEY) }
-                    } else {
-                        text("Fingerprint unavailable (needs Android 9+, a strong fingerprint enrolled).", 14f)
-                    }
-                    text("Test screens only. The app list and real locking come in Steps 3 and 4.", 14f)
+                    renderMenu(ins)
                 }
             }
+        }
+    }
+
+    private fun renderMenu(ins: Inspect.Ready) {
+        text("App Locker", 22f)
+
+        if (AppLockService.isEnabled(this)) {
+            text("Locking service: ON", 16f)
+        } else {
+            text("Locking service is OFF. Apps are NOT locked until you turn it on.", 16f)
+            button("1. Open app info (Android 13+: menu, Allow restricted settings)") {
+                go(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+            button("2. Open Accessibility settings (turn App Locker on)") {
+                go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+
+        button("Choose apps to lock") { go(Intent(this, AppPickerActivity::class.java)) }
+        text("Locker credential: " + ins.type.name.lowercase(), 14f)
+        button("Change locker credential") {
+            go(setIntent(AuthRepository.LOCKER_KEY, "Change locker credential"))
+        }
+
+        text("Tests", 18f)
+        button("Set test credential") { go(setIntent(AuthRepository.TEST_KEY, "Test credential")) }
+        button("Open test lock screen") { go(lockIntent(AuthRepository.TEST_KEY, "Test app")) }
+        if (BioAuth.available(this)) {
+            button("Enable fingerprint for test app") { enableFingerprint(AuthRepository.TEST_KEY) }
+            button("Disable fingerprint for test app") { disableFingerprint(AuthRepository.TEST_KEY) }
+        } else {
+            text("Fingerprint unavailable (needs Android 9+ and a strong fingerprint enrolled).", 14f)
         }
     }
 
