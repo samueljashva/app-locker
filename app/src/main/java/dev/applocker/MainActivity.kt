@@ -16,6 +16,7 @@ import dev.applocker.data.AuthRepository
 import dev.applocker.data.Inspect
 import dev.applocker.data.UnlockState
 import dev.applocker.service.AppLockService
+import dev.applocker.service.ServiceDiag
 import dev.applocker.ui.AppPickerActivity
 import dev.applocker.ui.BioAuth
 import dev.applocker.ui.LockActivity
@@ -86,6 +87,12 @@ class MainActivity : Activity() {
 
         if (AppLockService.isEnabled(this)) {
             text("Locking service: ON", 16f)
+            text(
+                "Service events seen: " + ServiceDiag.events +
+                    "\nLast app: " + ServiceDiag.lastPackage +
+                    "\nLast action: " + ServiceDiag.lastAction,
+                12f
+            )
         } else {
             text("Locking service is OFF. Apps are NOT locked until you turn it on.", 16f)
             button("1. Open app info (Android 13+: menu, Allow restricted settings)") {
