@@ -3,9 +3,16 @@ package dev.applocker.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ArrayAdapter
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -15,15 +22,17 @@ import dev.applocker.data.UnlockState
 import java.util.concurrent.Executors
 
 /**
- * Plain list of installed apps. Tap = set/change that app's credential.
+ * Plain list of installed apps with their icons. Tap = set/change that app's credential.
  * Long-press a locked app = remove its lock (after unlocking it).
  * Only reachable while the locker itself is unlocked; leaving the app closes this screen and re-locks the locker.
  */
 class AppPickerActivity : Activity() {
+    private class AppItem(val pkg: String, val label: String, val icon: Drawable?)
+
     private val repo by lazy { AuthRepository(applicationContext) }
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var list: ListView
-    private var apps: List<Pair<String, String>> = emptyList() // package to label
+    private var apps: List<AppItem> = emptyList()
     private var locked: Set<String> = emptySet()
     private var internalNav = false
 
@@ -42,31 +51,31 @@ class AppPickerActivity : Activity() {
         setContentView(root)
 
         list.setOnItemClickListener { _, _, pos, _ ->
-            val (pkg, label) = apps[pos]
+            val a = apps[pos]
             go(
                 Intent(this, SetCredentialActivity::class.java)
-                    .putExtra(SetCredentialActivity.EXTRA_KEY, pkg)
-                    .putExtra(SetCredentialActivity.EXTRA_TITLE, "Lock $label")
+                    .putExtra(SetCredentialActivity.EXTRA_KEY, a.pkg)
+                    .putExtra(SetCredentialActivity.EXTRA_TITLE, "Lock " + a.label)
             )
         }
         list.setOnItemLongClickListener { _, _, pos, _ ->
-            val (pkg, label) = apps[pos]
-            if (pkg !in locked) {
-                toast("$label is not locked")
-            } else if (!UnlockState.isUnlocked(pkg)) {
-                toast("Unlock $label first, then long-press again")
+            val a = apps[pos]
+            if (a.pkg !in locked) {
+                toast(a.label + " is not locked")
+            } else if (!UnlockState.isUnlocked(a.pkg)) {
+                toast("Unlock " + a.label + " first, then long-press again")
                 go(
                     Intent(this, LockActivity::class.java)
-                        .putExtra(LockActivity.EXTRA_KEY, pkg)
-                        .putExtra(LockActivity.EXTRA_LABEL, label)
+                        .putExtra(LockActivity.EXTRA_KEY, a.pkg)
+                        .putExtra(LockActivity.EXTRA_LABEL, a.label)
                 )
             } else {
                 AlertDialog.Builder(this)
-                    .setMessage("Remove the lock from $label?")
+                    .setMessage("Remove the lock from " + a.label + "?")
                     .setPositiveButton("Remove") { _, _ ->
                         io.execute {
-                            repo.removeApp(pkg)
-                            UnlockState.lock(pkg)
+                            repo.removeApp(a.pkg)
+                            UnlockState.lock(a.pkg)
                             runOnUiThread { reload() }
                         }
                     }
@@ -104,19 +113,66 @@ class AppPickerActivity : Activity() {
         io.execute {
             val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val found = packageManager.queryIntentActivities(launcher, 0)
-                .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
-                .filter { it.first != packageName }
-                .distinctBy { it.first }
-                .sortedBy { it.second.lowercase() }
+                .filter { it.activityInfo.packageName != packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .map {
+                    AppItem(
+                        it.activityInfo.packageName,
+                        it.loadLabel(packageManager).toString(),
+                        try { it.loadIcon(packageManager) } catch (e: Exception) { null }
+                    )
+                }
+                .sortedBy { it.label.lowercase() }
             val lockedNow = repo.lockedPackages()
             runOnUiThread {
                 apps = found
                 locked = lockedNow
-                val rows = found.map { (pkg, label) ->
-                    (if (pkg in lockedNow) "[locked] " else "") + label + "\n" + pkg
-                }
-                list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
+                list.adapter = Rows(found)
             }
+        }
+    }
+
+    private fun buildRow(): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(8), dp(10), dp(8), dp(10))
+
+        val icon = ImageView(this)
+        icon.scaleType = ImageView.ScaleType.FIT_CENTER
+        row.addView(icon, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(16) })
+
+        val texts = LinearLayout(this)
+        texts.orientation = LinearLayout.VERTICAL
+        val name = TextView(this)
+        name.textSize = 16f
+        name.setTextColor(Color.BLACK)
+        val pkg = TextView(this)
+        pkg.textSize = 11f
+        pkg.setTextColor(Color.GRAY)
+        texts.addView(name, LinearLayout.LayoutParams(WRAP, WRAP))
+        texts.addView(pkg, LinearLayout.LayoutParams(WRAP, WRAP))
+        row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+        val state = TextView(this)
+        state.textSize = 12f
+        state.setTypeface(null, Typeface.BOLD)
+        state.setTextColor(Color.BLACK)
+        row.addView(state, LinearLayout.LayoutParams(WRAP, WRAP))
+        return row
+    }
+
+    private inner class Rows(items: List<AppItem>) :
+        ArrayAdapter<AppItem>(this@AppPickerActivity, 0, items) {
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = (convertView as? LinearLayout) ?: buildRow()
+            val item = getItem(position)!!
+            (row.getChildAt(0) as ImageView).setImageDrawable(item.icon)
+            val texts = row.getChildAt(1) as LinearLayout
+            (texts.getChildAt(0) as TextView).text = item.label
+            (texts.getChildAt(1) as TextView).text = item.pkg
+            (row.getChildAt(2) as TextView).text = if (item.pkg in locked) "Locked" else ""
+            return row
         }
     }
 
