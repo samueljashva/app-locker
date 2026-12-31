@@ -1,7 +1,6 @@
 package dev.applocker.ui
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -16,14 +15,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import android.widget.Toast
 import dev.applocker.data.AuthRepository
 import dev.applocker.data.UnlockState
 import java.util.concurrent.Executors
 
 /**
- * Plain list of installed apps with their icons. Tap = set/change that app's credential.
- * Long-press a locked app = remove its lock (after unlocking it).
+ * Plain list of installed apps with their icons.
+ * Tap an unlocked app = lock it (choose a credential).
+ * Tap a locked app = its settings (after proving its credential).
  * Only reachable while the locker itself is unlocked; leaving the app closes this screen and re-locks the locker.
  */
 class AppPickerActivity : Activity() {
@@ -43,7 +42,7 @@ class AppPickerActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(dp(16), dp(32), dp(16), dp(8))
         val header = TextView(this)
-        header.text = "Tap an app to lock it or change its credential. Long-press a locked app to remove its lock."
+        header.text = "Tap an app to lock it. Tap a locked app to open its settings."
         header.textSize = 14f
         root.addView(header, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) })
         list = ListView(this)
@@ -52,37 +51,19 @@ class AppPickerActivity : Activity() {
 
         list.setOnItemClickListener { _, _, pos, _ ->
             val a = apps[pos]
-            go(
-                Intent(this, SetCredentialActivity::class.java)
-                    .putExtra(SetCredentialActivity.EXTRA_KEY, a.pkg)
-                    .putExtra(SetCredentialActivity.EXTRA_TITLE, "Lock " + a.label)
-            )
-        }
-        list.setOnItemLongClickListener { _, _, pos, _ ->
-            val a = apps[pos]
-            if (a.pkg !in locked) {
-                toast(a.label + " is not locked")
-            } else if (!UnlockState.isUnlocked(a.pkg)) {
-                toast("Unlock " + a.label + " first, then long-press again")
+            if (a.pkg in locked) {
                 go(
-                    Intent(this, LockActivity::class.java)
-                        .putExtra(LockActivity.EXTRA_KEY, a.pkg)
-                        .putExtra(LockActivity.EXTRA_LABEL, a.label)
+                    Intent(this, AppSettingsActivity::class.java)
+                        .putExtra(AppSettingsActivity.EXTRA_KEY, a.pkg)
+                        .putExtra(AppSettingsActivity.EXTRA_LABEL, a.label)
                 )
             } else {
-                AlertDialog.Builder(this)
-                    .setMessage("Remove the lock from " + a.label + "?")
-                    .setPositiveButton("Remove") { _, _ ->
-                        io.execute {
-                            repo.removeApp(a.pkg)
-                            UnlockState.lock(a.pkg)
-                            runOnUiThread { reload() }
-                        }
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                go(
+                    Intent(this, SetCredentialActivity::class.java)
+                        .putExtra(SetCredentialActivity.EXTRA_KEY, a.pkg)
+                        .putExtra(SetCredentialActivity.EXTRA_TITLE, "Lock " + a.label)
+                )
             }
-            true
         }
     }
 
@@ -175,8 +156,6 @@ class AppPickerActivity : Activity() {
             return row
         }
     }
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     override fun onDestroy() {
         io.shutdown()
