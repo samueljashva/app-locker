@@ -20,13 +20,15 @@ sealed interface AuthResult {
     object StoreCorrupt : AuthResult
 }
 
-/** What the lock screen needs to know before showing an input. */
+/** What the lock screen and settings need to know about a key. */
 sealed interface Inspect {
     class Ready(
         val type: CredentialType,
         val pinLength: Int = 0,
         val bioIv: ByteArray? = null,
-        val bioBlob: ByteArray? = null
+        val bioBlob: ByteArray? = null,
+        val relock: RelockPolicy = RelockPolicy.IMMEDIATE,
+        val relockMinutes: Int = 0
     ) : Inspect
 
     object NotConfigured : Inspect
@@ -111,7 +113,10 @@ class AuthRepository(private val context: Context) {
     fun inspect(key: String): Inspect = synchronized(lock) {
         val cfg = load() ?: return Inspect.Corrupt
         val entry = cfg.apps[key] ?: return Inspect.NotConfigured
-        Inspect.Ready(entry.credential.type, entry.pinLength, entry.bioIv, entry.bioBlob)
+        Inspect.Ready(
+            entry.credential.type, entry.pinLength, entry.bioIv, entry.bioBlob,
+            entry.relock, entry.relockMinutes
+        )
     }
 
     /** Milliseconds of lockout still running for this key (per-app or global), 0 if none. */
@@ -146,6 +151,14 @@ class AuthRepository(private val context: Context) {
         true
     }
 
+    /** Changes when an app relocks. Caller must already have proven that app's credential. */
+    fun setRelock(key: String, policy: RelockPolicy, minutes: Int): Boolean = synchronized(lock) {
+        val cfg = load() ?: return false
+        val e = cfg.apps[key] ?: return false
+        save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (key to e.withRelock(policy, minutes))))
+        true
+    }
+
     /** Turns fingerprint unlock on for a key. Caller must already have proven the credential. */
     fun enableBio(key: String, iv: ByteArray, blob: ByteArray): Boolean = synchronized(lock) {
         val cfg = load() ?: return false
@@ -167,20 +180,22 @@ class AuthRepository(private val context: Context) {
 
     /**
      * Returns null on success, or a user-facing reason. Replaces any existing entry.
-     * A new credential always switches fingerprint unlock OFF for that key.
+     * A new credential always switches fingerprint unlock OFF for that key,
+     * but keeps the relock rule the user already chose.
      */
     fun enroll(
         pkg: String, type: CredentialType, secret: CharArray,
-        relock: RelockPolicy = RelockPolicy.SCREEN_OFF, relockMinutes: Int = 0
+        relock: RelockPolicy = RelockPolicy.IMMEDIATE, relockMinutes: Int = 0
     ): String? = synchronized(lock) {
         CredentialPolicy.validate(type, secret)?.let { return it }
         val cfg = load() ?: return "Stored data is unreadable"
         BiometricKeys.delete(pkg)
+        val old = cfg.apps[pkg]
         val entry = AppLockEntry(
             packageName = pkg,
             credential = CredentialHasher.create(type, secret),
-            relock = relock,
-            relockMinutes = relockMinutes,
+            relock = old?.relock ?: relock,
+            relockMinutes = old?.relockMinutes ?: relockMinutes,
             pinLength = if (type == CredentialType.PIN) secret.size else 0
         )
         save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (pkg to entry)))
