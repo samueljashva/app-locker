@@ -22,6 +22,9 @@ class AppLockEntry(
 
     fun withBio(iv: ByteArray?, blob: ByteArray?) =
         AppLockEntry(packageName, credential, relock, relockMinutes, failure, pinLength, iv, blob)
+
+    fun withRelock(policy: RelockPolicy, minutes: Int) =
+        AppLockEntry(packageName, credential, policy, minutes, failure, pinLength, bioIv, bioBlob)
 }
 
 class AppConfig(
