@@ -29,6 +29,7 @@ import java.util.concurrent.Executors
  * Corrupt/unreadable data fails CLOSED: reset is only offered behind the phone's own screen lock.
  * An active lockout is shown immediately when the screen opens.
  * Fingerprint (locked apps only, never the locker itself) is tried automatically unless a lockout runs.
+ * Leaving this screen without unlocking also re-locks the locker's own screens.
  */
 class LockActivity : Activity() {
     companion object {
@@ -301,6 +302,8 @@ class LockActivity : Activity() {
     }
 
     private fun goHome() {
+        // Leaving without unlocking: the locker's own screens lock again too.
+        UnlockState.lock(AuthRepository.LOCKER_KEY)
         val home = Intent(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_HOME)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -310,7 +313,10 @@ class LockActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
-        if (!finishedOk && !awaitingKeyguard && !isChangingConfigurations && !isFinishing) finish()
+        if (!finishedOk && !awaitingKeyguard && !isChangingConfigurations && !isFinishing) {
+            UnlockState.lock(AuthRepository.LOCKER_KEY)
+            finish()
+        }
     }
 
     override fun onDestroy() {
