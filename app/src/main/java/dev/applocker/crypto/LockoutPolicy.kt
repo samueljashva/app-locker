@@ -12,16 +12,28 @@ data class FailureState(
 )
 
 /**
- * Escalating delay schedule. Pure functions so they can be unit-tested.
- * 1-4 failures: no delay. Then 30s, 1m, 5m, 15m, and 1h for every further failure.
+ * Escalating delay schedule, then a hard stop. Pure functions so they can be unit-tested.
+ *
+ * Failures 1-4: no delay. 5: 30 s, 6: 1 min, 7: 5 min, 8: 15 min, 9: 1 h, 10: 4 h, 11-14: 24 h each.
+ * At HARD_BLOCK (15) failures in a row the credential cannot be tried at all any more: the only way
+ * to continue is to confirm the phone's own screen lock (or use fingerprint where enabled).
+ * That is at most 15 guesses in total, spread over about five days.
  */
 object LockoutPolicy {
     const val FREE_ATTEMPTS = 4
-    private val STEPS_MS = longArrayOf(30_000, 60_000, 300_000, 900_000, 3_600_000)
+    const val HARD_BLOCK = 15
+    private val STEPS_MS = longArrayOf(
+        30_000, 60_000, 300_000, 900_000, 3_600_000, 14_400_000, 86_400_000
+    )
 
     fun delayForFailures(failures: Int): Long =
         if (failures <= FREE_ATTEMPTS) 0L
         else STEPS_MS[minOf(failures - FREE_ATTEMPTS - 1, STEPS_MS.lastIndex)]
+
+    fun isBlocked(failures: Int): Boolean = failures >= HARD_BLOCK
+
+    /** State after the owner confirmed the phone's screen lock: a few free tries, delays keep applying. */
+    fun afterDeviceConfirm(): FailureState = FailureState(failures = FREE_ATTEMPTS)
 
     /** State after one more failed (or about-to-be-checked) attempt. */
     fun registerAttempt(s: FailureState, wall: Long, elapsed: Long, bootId: Int): FailureState {
