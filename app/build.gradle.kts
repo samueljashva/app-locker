@@ -16,6 +16,11 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // Hardening: a debuggable app can be inspected with run-as / attached to a debugger over USB,
+            // which would let someone call the hashing code directly and skip the lockouts.
+            isDebuggable = false
+        }
         release { isMinifyEnabled = false }
     }
     compileOptions {
