@@ -39,7 +39,18 @@ class PolicyTest {
         assertEquals(0L, LockoutPolicy.delayForFailures(4))
         assertEquals(30_000L, LockoutPolicy.delayForFailures(5))
         assertEquals(3_600_000L, LockoutPolicy.delayForFailures(9))
-        assertEquals(3_600_000L, LockoutPolicy.delayForFailures(50))
+        assertEquals(14_400_000L, LockoutPolicy.delayForFailures(10))
+        assertEquals(86_400_000L, LockoutPolicy.delayForFailures(11))
+        assertEquals(86_400_000L, LockoutPolicy.delayForFailures(50))
+    }
+
+    @Test fun hardBlock() {
+        assertFalse(LockoutPolicy.isBlocked(14))
+        assertTrue(LockoutPolicy.isBlocked(15))
+        assertTrue(LockoutPolicy.isBlocked(40))
+        // after confirming the phone's screen lock the counter is back to "a few free tries"
+        assertEquals(LockoutPolicy.FREE_ATTEMPTS, LockoutPolicy.afterDeviceConfirm().failures)
+        assertFalse(LockoutPolicy.isBlocked(LockoutPolicy.afterDeviceConfirm().failures))
     }
 
     @Test fun clockTamperingCannotShortenDelay() {
