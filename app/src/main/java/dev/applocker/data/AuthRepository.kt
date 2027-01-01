@@ -44,7 +44,7 @@ sealed interface Inspect {
  *   1. refuse if a lockout is active (per-app OR global)
  *   2. persist the incremented failure counter  <-- BEFORE checking the secret
  *   3. check the secret
- *   4. on success, persist the reset counters
+ *   4. on success, persist the reset counters; on failure, add a line to the failed-attempt log
  * Killing the process between 2 and 3 therefore cannot reset or avoid the penalty.
  */
 class AuthRepository(private val context: Context) {
@@ -52,6 +52,7 @@ class AuthRepository(private val context: Context) {
         /** '@' cannot appear in a package name, so these never collide with a real app. */
         const val LOCKER_KEY = "@locker"
         const val TEST_KEY = "@test"
+        private const val MAX_LOG = 50
 
         /** Which packages are locked, and how they relock. Read by the accessibility service on every event. */
         @Volatile
@@ -119,6 +120,16 @@ class AuthRepository(private val context: Context) {
         )
     }
 
+    /** Failed attempts, oldest first (at most the last 50). */
+    fun intruderLog(): List<LogEntry> = synchronized(lock) { load()?.log ?: emptyList() }
+
+    fun clearLog() {
+        synchronized(lock) {
+            val cfg = load() ?: return
+            if (cfg.log.isNotEmpty()) save(cfg.copy(log = emptyList()))
+        }
+    }
+
     /** Milliseconds of lockout still running for this key (per-app or global), 0 if none. */
     fun lockoutRemainingMs(key: String): Long = synchronized(lock) {
         val cfg = load() ?: return 0L
@@ -147,7 +158,7 @@ class AuthRepository(private val context: Context) {
         val cfg = load() ?: return false
         if (key !in cfg.apps) return false
         BiometricKeys.delete(key)
-        save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps - key))
+        save(cfg.copy(apps = cfg.apps - key))
         true
     }
 
@@ -155,7 +166,7 @@ class AuthRepository(private val context: Context) {
     fun setRelock(key: String, policy: RelockPolicy, minutes: Int): Boolean = synchronized(lock) {
         val cfg = load() ?: return false
         val e = cfg.apps[key] ?: return false
-        save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (key to e.withRelock(policy, minutes))))
+        save(cfg.copy(apps = cfg.apps + (key to e.withRelock(policy, minutes))))
         true
     }
 
@@ -163,7 +174,7 @@ class AuthRepository(private val context: Context) {
     fun enableBio(key: String, iv: ByteArray, blob: ByteArray): Boolean = synchronized(lock) {
         val cfg = load() ?: return false
         val e = cfg.apps[key] ?: return false
-        save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (key to e.withBio(iv, blob))))
+        save(cfg.copy(apps = cfg.apps + (key to e.withBio(iv, blob))))
         true
     }
 
@@ -173,7 +184,7 @@ class AuthRepository(private val context: Context) {
             val cfg = load()
             val e = cfg?.apps?.get(key)
             if (cfg != null && e != null && e.bioIv != null) {
-                save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (key to e.withBio(null, null))))
+                save(cfg.copy(apps = cfg.apps + (key to e.withBio(null, null))))
             }
         }
     }
@@ -198,7 +209,7 @@ class AuthRepository(private val context: Context) {
             relockMinutes = old?.relockMinutes ?: relockMinutes,
             pinLength = if (type == CredentialType.PIN) secret.size else 0
         )
-        save(AppConfig(cfg.version, cfg.globalFailure, cfg.apps + (pkg to entry)))
+        save(cfg.copy(apps = cfg.apps + (pkg to entry)))
         null
     }
 
@@ -217,17 +228,22 @@ class AuthRepository(private val context: Context) {
         if (remaining > 0) return AuthResult.Locked(remaining)
 
         // Persist the attempt first.
-        val pre = AppConfig(
-            cfg.version,
-            LockoutPolicy.registerAttempt(cfg.globalFailure, wall, elapsed, boot),
-            cfg.apps + (pkg to entry.copy(failure = LockoutPolicy.registerAttempt(entry.failure, wall, elapsed, boot)))
+        val pre = cfg.copy(
+            globalFailure = LockoutPolicy.registerAttempt(cfg.globalFailure, wall, elapsed, boot),
+            apps = cfg.apps + (pkg to entry.copy(failure = LockoutPolicy.registerAttempt(entry.failure, wall, elapsed, boot)))
         )
         save(pre)
 
         if (CredentialHasher.verify(secret, entry.credential)) {
-            save(AppConfig(pre.version, FailureState(), pre.apps + (pkg to entry.copy(failure = FailureState()))))
+            save(
+                pre.copy(
+                    globalFailure = FailureState(),
+                    apps = pre.apps + (pkg to entry.copy(failure = FailureState()))
+                )
+            )
             AuthResult.Success
         } else {
+            save(pre.copy(log = (pre.log + LogEntry(wall, pkg)).takeLast(MAX_LOG)))
             val after = maxOf(
                 LockoutPolicy.remainingMs(pre.apps.getValue(pkg).failure, wall, elapsed, boot),
                 LockoutPolicy.remainingMs(pre.globalFailure, wall, elapsed, boot)
