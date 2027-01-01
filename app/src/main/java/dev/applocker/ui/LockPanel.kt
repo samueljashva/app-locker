@@ -21,8 +21,9 @@ import java.util.concurrent.Executors
 /**
  * The lock UI shown as an overlay by the accessibility service (no Activity launch needed,
  * so Android's background-launch limits do not apply).
- * Handles PIN and pattern directly. Password and fingerprint need the keyboard / system prompt,
- * so those hand over to the full LockActivity via [openFull] (launched from a tap, which Android allows).
+ * Handles PIN, pattern and password directly (password uses the built-in keyboard).
+ * Fingerprint needs the system prompt, so it hands over to the full LockActivity via [openFull]
+ * (launched from a tap, which Android allows).
  */
 class LockPanel(
     private val context: Context,
@@ -111,14 +112,13 @@ class LockPanel(
                 addExtra("Open App Locker") { openFull() }
             }
             is Inspect.Ready -> {
-                if (ins.type == CredentialType.PASSWORD) {
-                    message.text = "This app uses a password."
-                    addExtra("Enter password") { openFull() }
-                } else {
-                    val si = SecretInput(context, ins.type, ins.pinLength) { submit(it) }
-                    input = si
-                    holder.addView(si.view, FrameLayout.LayoutParams(MATCH, WRAP))
-                    message.text = if (ins.type == CredentialType.PIN) "Enter PIN" else "Draw pattern"
+                val si = SecretInput(context, ins.type, ins.pinLength) { submit(it) }
+                input = si
+                holder.addView(si.view, FrameLayout.LayoutParams(MATCH, WRAP))
+                message.text = when (ins.type) {
+                    CredentialType.PIN -> "Enter PIN"
+                    CredentialType.PASSWORD -> "Enter password"
+                    CredentialType.PATTERN -> "Draw pattern"
                 }
                 if (ins.bioIv != null && ins.bioBlob != null && BioAuth.available(context)) {
                     addExtra("Use fingerprint") { openFull() }
