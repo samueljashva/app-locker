@@ -10,26 +10,23 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
-import dev.applocker.crypto.BiometricKeys
 import dev.applocker.data.AuthRepository
 import dev.applocker.data.Inspect
 import dev.applocker.data.UnlockState
 import dev.applocker.service.AppLockService
 import dev.applocker.service.ServiceDiag
 import dev.applocker.ui.AppPickerActivity
-import dev.applocker.ui.BioAuth
+import dev.applocker.ui.IntruderLogActivity
 import dev.applocker.ui.LockActivity
 import dev.applocker.ui.MATCH
 import dev.applocker.ui.SetCredentialActivity
 import dev.applocker.ui.WRAP
 import dev.applocker.ui.dp
-import java.security.SecureRandom
 import java.util.concurrent.Executors
 
 /**
  * The locker's own screen. Protected by the locker credential.
- * Plain temporary layout; the proper settings screen comes in Step 4.
+ * Leaving the app (Home, recents, another app) locks it again.
  */
 class MainActivity : Activity() {
     private val repo by lazy { AuthRepository(applicationContext) }
@@ -52,17 +49,17 @@ class MainActivity : Activity() {
         root.removeAllViews()
         io.execute {
             val ins = repo.inspect(AuthRepository.LOCKER_KEY)
-            runOnUiThread { render(ins) }
+            val failed = if (ins is Inspect.Ready) repo.intruderLog().size else 0
+            runOnUiThread { render(ins, failed) }
         }
     }
 
     override fun onStop() {
         super.onStop()
-        // Leaving the app (Home, recents, another app) re-locks the locker.
         if (!internalNav) UnlockState.lock(AuthRepository.LOCKER_KEY)
     }
 
-    private fun render(ins: Inspect) {
+    private fun render(ins: Inspect, failedCount: Int) {
         when (ins) {
             is Inspect.Corrupt -> go(lockIntent(AuthRepository.LOCKER_KEY))
             is Inspect.NotConfigured -> {
@@ -76,13 +73,13 @@ class MainActivity : Activity() {
                 if (!UnlockState.isUnlocked(AuthRepository.LOCKER_KEY)) {
                     go(lockIntent(AuthRepository.LOCKER_KEY))
                 } else {
-                    renderMenu(ins)
+                    renderMenu(ins, failedCount)
                 }
             }
         }
     }
 
-    private fun renderMenu(ins: Inspect.Ready) {
+    private fun renderMenu(ins: Inspect.Ready, failedCount: Int) {
         text("App Locker", 22f)
 
         if (AppLockService.isEnabled(this)) {
@@ -109,77 +106,13 @@ class MainActivity : Activity() {
         }
 
         button("Choose apps to lock") { go(Intent(this, AppPickerActivity::class.java)) }
+        button("Failed attempts: $failedCount") { go(Intent(this, IntruderLogActivity::class.java)) }
+
         text("Locker credential: " + ins.type.name.lowercase(), 14f)
         button("Change locker credential") {
             go(setIntent(AuthRepository.LOCKER_KEY, "Change locker credential"))
         }
-
-        text("Tests", 18f)
-        button("Set test credential") { go(setIntent(AuthRepository.TEST_KEY, "Test credential")) }
-        button("Open test lock screen") { go(lockIntent(AuthRepository.TEST_KEY, "Test app")) }
-        if (BioAuth.available(this)) {
-            button("Enable fingerprint for test app") { enableFingerprint(AuthRepository.TEST_KEY) }
-            button("Disable fingerprint for test app") { disableFingerprint(AuthRepository.TEST_KEY) }
-        } else {
-            text("Fingerprint unavailable (needs Android 9+ and a strong fingerprint enrolled).", 14f)
-        }
     }
-
-    // ---- fingerprint setup (per locked app, never for the locker itself) ----
-
-    private fun enableFingerprint(key: String) {
-        io.execute {
-            val ins = repo.inspect(key)
-            runOnUiThread {
-                if (ins !is Inspect.Ready) {
-                    toast("Set the test credential first")
-                    return@runOnUiThread
-                }
-                if (!UnlockState.isUnlocked(key)) {
-                    toast("Unlock the test app first, then tap again")
-                    go(lockIntent(key, "Test app"))
-                    return@runOnUiThread
-                }
-                startEnable(key)
-            }
-        }
-    }
-
-    private fun startEnable(key: String) {
-        val cipher = try {
-            BiometricKeys.encryptCipher(key)
-        } catch (e: Exception) {
-            toast("Fingerprint unavailable")
-            return
-        }
-        BioAuth.prompt(
-            this, cipher, "Enable fingerprint", "Cancel",
-            onSuccess = { c ->
-                try {
-                    val iv = c.iv
-                    val token = ByteArray(32).also { SecureRandom().nextBytes(it) }
-                    val blob = c.doFinal(token)
-                    token.fill(0)
-                    io.execute {
-                        val ok = repo.enableBio(key, iv, blob)
-                        runOnUiThread { toast(if (ok) "Fingerprint enabled" else "Could not save") }
-                    }
-                } catch (e: Exception) {
-                    toast("Fingerprint not enabled")
-                }
-            },
-            onError = { _, _ -> toast("Fingerprint not enabled") }
-        )
-    }
-
-    private fun disableFingerprint(key: String) {
-        io.execute {
-            repo.disableBio(key)
-            runOnUiThread { toast("Fingerprint disabled") }
-        }
-    }
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private fun lockIntent(key: String, label: String? = null) =
         Intent(this, LockActivity::class.java)
@@ -208,5 +141,10 @@ class MainActivity : Activity() {
         b.text = label
         b.setOnClickListener { onClick() }
         root.addView(b, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
+    override fun onDestroy() {
+        io.shutdown()
+        super.onDestroy()
     }
 }
