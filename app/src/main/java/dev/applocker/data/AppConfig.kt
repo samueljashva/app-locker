@@ -27,8 +27,18 @@ class AppLockEntry(
         AppLockEntry(packageName, credential, policy, minutes, failure, pinLength, bioIv, bioBlob)
 }
 
+/** One failed credential attempt: when (wall clock) and for which key (package name or '@' key). */
+class LogEntry(val at: Long, val key: String)
+
 class AppConfig(
     val version: Int = 1,
     val globalFailure: FailureState = FailureState(),
-    val apps: Map<String, AppLockEntry> = emptyMap()
-)
+    val apps: Map<String, AppLockEntry> = emptyMap(),
+    val log: List<LogEntry> = emptyList()
+) {
+    fun copy(
+        globalFailure: FailureState = this.globalFailure,
+        apps: Map<String, AppLockEntry> = this.apps,
+        log: List<LogEntry> = this.log
+    ) = AppConfig(version, globalFailure, apps, log)
+}
