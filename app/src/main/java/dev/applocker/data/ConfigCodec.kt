@@ -16,6 +16,9 @@ object ConfigCodec {
         put("v", c.version)
         put("global", failure(c.globalFailure))
         put("apps", JSONArray().apply { c.apps.values.forEach { put(app(it)) } })
+        put("log", JSONArray().apply {
+            c.log.forEach { put(JSONObject().put("t", it.at).put("k", it.key)) }
+        })
     }.toString().toByteArray(Charsets.UTF_8)
 
     fun decode(bytes: ByteArray): AppConfig {
@@ -26,7 +29,15 @@ object ConfigCodec {
             val e = app(arr.getJSONObject(i))
             apps[e.packageName] = e
         }
-        return AppConfig(o.getInt("v"), failure(o.getJSONObject("global")), apps)
+        val log = ArrayList<LogEntry>()
+        val la = o.optJSONArray("log")
+        if (la != null) {
+            for (i in 0 until la.length()) {
+                val item = la.getJSONObject(i)
+                log.add(LogEntry(item.getLong("t"), item.getString("k")))
+            }
+        }
+        return AppConfig(o.getInt("v"), failure(o.getJSONObject("global")), apps, log)
     }
 
     private fun failure(f: FailureState) = JSONObject()
